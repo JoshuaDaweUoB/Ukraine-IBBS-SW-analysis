@@ -265,7 +265,7 @@ table(sw_data_2009_clean$drugs_30d_bin, useNA = "ifany")
 table(sw_data_2009_clean$used_syringe_last, useNA = "ifany")
 
 # load 2011 data
-sw_data_2011_raw <- read_excel("2011_IBBS_FSW_TLS AND RDS_Data.xlsx")
+sw_data_2011_raw <- read_excel("2011_IBBS_FSW_TLS AND RDS_Data.xlsx", guess_max = Inf)
 
 # work out what is happening with idu variable
 d <- sw_data_2011_raw
@@ -372,6 +372,9 @@ if (length(missing_renamed) == 0) {
   print(missing_renamed)
 }
 
+table(sw_data_2011_clean$art_current)
+grep("ART|antiretro|F15", names(sw_data_2011_raw), value = TRUE, ignore.case = TRUE)
+
 sw_data_2011_clean$hiv_tested_12m[
   sw_data_2011_clean$hiv_tested_lifetime == "No"
 ] <- "No"
@@ -425,7 +428,7 @@ sw_data_2011_clean <- sw_data_2011_clean %>%
 table(sw_data_2011_clean$hiv_status_selfreport, useNA = "ifany")
 
 # load 2013 data
-sw_data_2013_raw <- read_excel("2013_IBBS_FSW_TLS AND RDS_Data.xlsx")
+sw_data_2013_raw <- read_excel("2013_IBBS_FSW_TLS AND RDS_Data.xlsx", guess_max = Inf)
 
 # work out idu variables
 d <- sw_data_2013_raw
@@ -530,7 +533,7 @@ rename_map_2013 <- c(
   cas_partner_condom_lastsex = "В21.Remember your last sexual contact with a CASUAL partner from whom you received no remuneration. Did you used a condom?",
   client_inject_30d = "В28_2 Did you happen to provide sexual services during the last month (30 days) to....Injecting Drugs Users",
   group_sex_30d = "В30. Have you practiced GROUP SEX in the last 30 days?",
-condom_access_12m = "D2. Did you receive condoms free of charge in the LAST 12 MONTHS (e.g. in NGOs, counseling centers, centers of social services for family, children and youth, during actions, etc.)?",
+  condom_access_12m = "D2. Did you receive condoms free of charge in the LAST 12 MONTHS (e.g. in NGOs, counseling centers, centers of social services for family, children and youth, during actions, etc.)?",
   typology_primary_30d = "B3.7 . Please tell me, among the following ways to find your clients what is the PRIMARY for you?",
   aids_center_bin = "G14. Please say if you are registered in the AIDS centre?",
   alcohol_30d_num = "С1. How often did you use alcohol or Alco pops in the LAST MONTH [30 days]?",
@@ -582,6 +585,8 @@ if (length(missing_renamed) == 0) {
   cat("Missing renamed variables:\n")
   print(missing_renamed)
 }
+
+table(sw_data_2013_clean$art_current, sw_data_2013_clean$hiv_test_rslt, useNA = "ifany")
 
 table(sw_data_2013_clean$violence_any_ever)
 table(sw_data_2013_clean$used_syringe_last)
@@ -1085,7 +1090,7 @@ rename_map_2021 <- c(
   hiv_tested_12m = "i8 Please, try to recall when was the last time you were tested?",
   hiv_tested_result = "i9 I am not asking you about the test result, but did you receive it or not?",
   hiv_status_selfreport = "k1 Could you tell me your HIV status?",
-  art_current = "FINAL ON ART (self + medical records + AIDSCenter)",
+  art_current = "k4 Are you receiving antiretroviral therapy (ART)?",
   hiv_test_rslt = "Rapid test: HIV test result",
   hiv_vl = "FINAL LAB Viral Load Result (copies/ml)",
   hiv_recent_infection = "LAB: RECENTLY INFECTION TEST",
@@ -1107,6 +1112,8 @@ if (length(missing_renamed) == 0) {
   cat("Missing renamed variables:\n")
   print(missing_renamed)
 }
+
+table(sw_data_2021_clean$art_current, sw_data_2021_clean$hiv_test_rslt, useNA = "ifany")
 
 table(sw_data_2021_clean$violence_any_ever)
 table(sw_data_2021_clean$violence_rape_ever)
@@ -2226,8 +2233,9 @@ sw_combined_raw <- sw_combined_raw %>%
     art_current_3cat = factor(
       case_when(
         grepl("^Yes|Yes, currently|I’m currently participating", art_current, ignore.case = TRUE) ~ 1,  # On ART
-        grepl("^No$|Participated, but now don’t receive|I used to earlier|No, but|NO, but|I have used but stopped", art_current, ignore.case = TRUE) ~ 0,  # Not on ART
+        grepl("^No$|Participated, but now don’t receive|I used to earlier|No, but|NO, but|I have used but stopped|Had been on ART, but stopped", art_current, ignore.case = TRUE) ~ 0,  # Not on ART
         art_current == "No question asked" & hiv_test_rslt_bin == "Positive" ~ 0,  # tested HIV-positive but not asked (unaware of status), assumed not on ART
+        is.na(art_current) & hiv_test_rslt_bin == "Positive" & year == 2011 ~ 0,  # 2011: blank if not asked, assumed not on ART
         grepl("No question asked|No answer", art_current, ignore.case = TRUE) ~ 2,  # Missing / Unknown
         TRUE ~ 2
       ),
@@ -2245,6 +2253,10 @@ sw_combined_raw <- sw_combined_raw %>%
       labels = c("No", "Yes")      
     )
   )
+
+# 2013 ART question is busted
+sw_combined_raw <- sw_combined_raw %>%
+  mutate(art_current_bin = if_else(year == 2013, factor(NA, levels = c("No", "Yes")), art_current_bin))
 
 table(sw_combined_raw$art_current[sw_combined_raw$year == 2013],
       sw_combined_raw$hiv_test_rslt_bin[sw_combined_raw$year == 2013],

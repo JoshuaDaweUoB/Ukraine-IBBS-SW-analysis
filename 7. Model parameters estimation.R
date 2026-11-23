@@ -1,6 +1,7 @@
 ## load packages
-pacman::p_load(dplyr, tidyr, tibble, haven)
+pacman::p_load(dplyr, tidyr, tibble, haven, officer, flextable)
 
+pacman::p_load(officer, flextable)
 ## set wd
 setwd("C:/Users/vl22683/OneDrive - University of Bristol/Documents/PhD Chapter Writing/Chapter 6 - Ukraine FSWs IDU violence and HIV/data/SW data")
 
@@ -147,6 +148,30 @@ or_F_SB_I <- tibble(or    = exp(beta_F_SB_I),
 
 or_F_SB_I ## OR 2.56
 
+# check whether 0-2 years is a reasonable approximation of % of new sex workers who injected before sex work
+sw_2021 <- sw_combined_clean %>%
+  filter(year == 2021) %>%
+  mutate(age_inject_num = suppressWarnings(as.numeric(age_inject)),
+         inject_before_sw = case_when(
+           age_inject_num <= age_first_sw_numeric ~ "Before or same age",
+           age_inject_num >  age_first_sw_numeric ~ "After SW"))
+
+
+# % of all 2021 FSWs who started injecting before sex work
+sw_2021 %>%
+  filter(!is.na(inject_before_sw)) %>%
+  count(inject_before_sw) %>%
+  mutate(prop = n / sum(n))
+
+# % of new FSWs (0-2 years) injecting in the past 12 months, 2021
+tibble(
+  age_based = sw_2021 %>%
+    filter(idu_ever_bin == "No" | !is.na(inject_before_sw)) %>%
+    summarise(p = mean(inject_before_sw %in% "Before or same age")) %>%
+    pull(p),
+  years_0_2 = mean(sw_2021$idu_12m_bin[sw_2021$years_in_sw <= 2] == "Yes", na.rm = TRUE)
+)
+
 # former vs never injector difference in SB
 fit_sb_status <- glm(I(street_sw_bin == "Yes") ~ year + idu_status_3cat, ## sb sw as outcome and year and idu as predictors
                      data = new1_status_df, family = binomial)
@@ -222,9 +247,9 @@ pi_F_I <- pwid_age %>%
 pi_F_I
 
 # hiv prevalence at entry by injecting status
-pi_F_D <- bind_rows(pi_idu %>% mutate(status = "Current"),
-                  pi_idu %>% mutate(status = "Former"),
-                  tibble(status = "Never", pi = 0, lower = 0, upper = 0)) %>%
+pi_F_D <- bind_rows(pi_F_I %>% mutate(status = "Current"),
+                    pi_F_I %>% mutate(status = "Former"),
+                    tibble(status = "Never", pi = 0, lower = 0, upper = 0)) %>%
   select(status, pi, lower, upper)
 
 pi_F_D
@@ -603,9 +628,10 @@ u_F_X <- sw_combined_clean %>%
 
 u_F_X
 
-# condom use at last sex with a client among FSWs who do not currently inject (u_F_N)
-u_F_N <- condom_data %>%
-  filter(idu_12m_bin == "No") %>%
+# condom use at last sex with a client among FSWs who never injected (u_F_N)
+u_F_N <- sw_combined_clean %>%
+  filter(idu_status_3cat == "Never",
+         client_condom_lastsex_bin %in% c("Yes", "No")) %>%
   summarise(n_yes = sum(client_condom_lastsex_bin == "Yes"),
             n     = n(),
             prop  = n_yes / n,
@@ -654,7 +680,7 @@ e_ART_S <- vs_fsw_df %>%
 
 e_ART_S
 
-# assortative mixing by IDU status (a)
+# assortative mixing by IDU status (a_I, a_N)
 
 # step 1
 # restrict to FSWs with at least one client in past month and a yes/no answer on IDU clients
@@ -681,69 +707,75 @@ p_adj = p * phi_C_I$phi / weighted.mean(p, n))
 mixing
 
 # step 5
-# a = p_adj among IDU FSWs minus p_adj among non-IDU FSWs
-a <- diff(mixing$p_adj)
-a
+# proportion of clients who inject, among clients of IDU FSWs (a_I)
+a_I <- mixing$p_adj[mixing$idu_12m_bin == "Yes"]
+a_I
+
+# proportion of clients who inject, among clients of non-IDU FSWs (a_N)
+a_N <- mixing$p_adj[mixing$idu_12m_bin == "No"]
+a_N
 
 ## FSW parameters
 
+# total exit rate
+exit_rate <- strata_df %>%
+  filter(idu_12m_bin %in% c("Yes", "No"), !is.na(years_in_sw)) %>%
+  mutate(status = if_else(idu_12m_bin == "Yes", "Current", "Never")) %>%
+  group_by(status) %>%
+  summarise(n    = n(),
+            mean = mean(years_in_sw)) %>%
+  mutate(lower      = 0.5 * mean,
+         upper      = 2 * mean,
+         exit_total = 1 / mean,
+         exit_lower = 1 / upper,      
+         exit_upper = 1 / lower)
 
+# former FSWs who injected take the same exit rate as current
+exit_rate <- bind_rows(exit_rate,
+                       exit_rate %>% filter(status == "Current") %>% mutate(status = "Former"))
 
+exit_rate
 
+# non-HIV death rate (mu_F)
+age_starting_sw <- mean(sw_combined_clean$age_first_sw_numeric, na.rm = TRUE)
+life_expectancy <- 75.2 # from Ukraine statistics website
+e_x <- life_expectancy - age_starting_sw # remaining life exptectancy
+cmr_pwid <- c(0.91, 0.68, 1.14) / 100   # non-AIDS CMR per PY, female PWID
 
+mu_F_N <- 1 / e_x
+mu_F_N
 
+mu_F_X <- 1 / e_x + cmr_pwid[1]
+mu_F_X
 
+mu_F_I <- 1 / e_x + cmr_pwid[1]
+mu_F_I
 
+mu_F <- c(Never = mu_F_N, Former = mu_F_X, Current = mu_F_I)
+mu_F
 
+# cessation of sex work (gamma_F)
+gamma_F <- exit_rate %>%
+  mutate(mu = mu_F[status]) %>%
+  transmute(status,
+            gamma = exit_total - mu,
+            lower = exit_lower - mu,
+            upper = exit_upper - mu)
 
+gamma_F
 
+gamma_F_N <- gamma_F %>% filter(status == "Never")
+gamma_F_N
 
+gamma_F_X <- gamma_F %>% filter(status == "Former")
+gamma_F_X
 
+gamma_F_I <- gamma_F %>% filter(status == "Current")
+gamma_F_I
 
+# rate of transition between typology and injecting states
 
-
-
-# years in sex work by stratum (for exit)
-years_summary <- strata_df %>%
-  group_by(stratum) %>%
-  summarise(
-    n      = sum(!is.na(years_in_sw)),
-    mean   = mean(years_in_sw, na.rm = TRUE),
-    median = median(years_in_sw, na.rm = TRUE),
-    sd     = sd(years_in_sw, na.rm = TRUE),
-    var    = var(years_in_sw, na.rm = TRUE),
-    min    = min(years_in_sw, na.rm = TRUE),
-    max    = max(years_in_sw, na.rm = TRUE),
-    .groups = "drop"
-  )
-
-years_summary
-
-# in model strata order
-years_prior <- years_summary %>% slice(match(strata, stratum))
-
-# mean FSW age
-sw_combined_clean$age_numeric <- suppressWarnings(as.numeric(sw_combined_clean$age))
-mean(sw_combined_clean$age_numeric, na.rm = TRUE)                                                       # mean FSW age
-
-# age started sex work overall and by wave
-age_first_sw_avg <- mean(sw_combined_clean$age_first_sw_numeric, na.rm = TRUE)
-age_first_sw_avg
-
-age_first_sw_avg_year <- sw_combined_clean %>%
-  group_by(year) %>%
-  summarise(n = sum(!is.na(age_first_sw_numeric)),
-            mean = mean(age_first_sw_numeric, na.rm = TRUE),
-            se = sd(age_first_sw_numeric, na.rm = TRUE) / sqrt(n)) %>%
-  mutate(lci = mean - 1.96 * se,
-         uci = mean + 1.96 * se)
-
-age_first_sw_avg_year
-
-# movement between strata from linked datra
-
-## movement between strata (linked cohort, FSW IBBS 2013-2021)
-
+# load long data
 sw_data_long <- readRDS("sw_data_long.rds")
 
 # intervals starting in start_state; covariate taken at the start of the interval (as in calc_transition_rate, script 2)
@@ -767,7 +799,7 @@ sw_nosb_cohort  <- make_cohort("street_sw_bin", "Yes", "No",  "idu_12m_bin")    
 sw_idu_cohort   <- make_cohort("idu_12m_bin",   "No",  "Yes", "street_sw_bin")   # non-IDU -> IDU (tau), by typology
 sw_noidu_cohort <- make_cohort("idu_12m_bin",   "Yes", "No",  "street_sw_bin")   # IDU -> non-IDU (eps), by typology
 
-# rate per 100 PY; adds a rate ratio for the other stratum (at start of interval) only if it differs (likelihood ratio test, p < 0.05)
+# rate per 100 PY; adds a rate ratio for the other stratum
 transition_rate <- function(data) {
   df <- data %>%
     filter(covar_start %in% c("Yes", "No"), py > 0) %>%
@@ -782,123 +814,200 @@ transition_rate <- function(data) {
   m   <- exp(matrix(c(coef(fit), ci[, 1], ci[, 2]), ncol = 3))
   m[1, ] <- m[1, ] * 100
 
-  tibble(term   = c("rate per 100 PY", "rate ratio")[seq_len(nrow(m))],
-         est    = m[, 1],
-         lower  = m[, 2],
-         upper  = m[, 3],
-         p_diff = p)
+  tibble(term  = c("rate per 100 PY", "rate ratio")[seq_len(nrow(m))],
+         rate  = m[, 1],
+         lower = m[, 2],
+         upper = m[, 3])
 }
 
-psi <- transition_rate(sw_sb_cohort)      # indoor -> street-based, by IDU
-rho <- transition_rate(sw_nosb_cohort)    # street-based -> indoor, by IDU
-tau <- transition_rate(sw_idu_cohort)     # non-IDU -> IDU, by typology
-eps <- transition_rate(sw_noidu_cohort)   # IDU -> non-IDU, by typology
+psi_F <- transition_rate(sw_sb_cohort)      # indoor -> street-based, by IDU
+rho_F <- transition_rate(sw_nosb_cohort)    # street-based -> indoor, by IDU
+tau_F <- transition_rate(sw_idu_cohort)     # non-IDU -> IDU, by typology
+eps_F <- transition_rate(sw_noidu_cohort)   # IDU -> non-IDU, by typology
 
-psi; rho; tau; eps
+psi_F; rho_F; tau_F; eps_F
 
-# function for rates per 100 PY
-transition_rate <- function (data, cover) { ## data is dataset and covar is outcome variable
-  df <- data %>%
-    filter(.data[[covar]] %in% c("Yes", "No"), py > 0) %>% ## drop missing values
-    mutate(event = as.numeric(event %in% c(1, "1", "Yes")),
-           x     = factor(.data[[covar]], levels = c("No", "Yes")))
+transition_params <- bind_rows(psi_F %>% mutate(Rate = "SB", Symbol = "Psi"),
+                               rho_F %>% mutate(Rate = "Indoor", Symbol = "Rho"),
+                               tau_F %>% mutate(Rate = "IDU", Symbol = "Tau"),
+                               eps_F %>% mutate(Rate = "No IDU", Symbol = "Epsilon"))
+transition_params
 
-}
+# per capita idu between 1998 and 2015
+P_1998 <- 397000/47440000 # Aceijas 2004
+P_1999 <- 397000/47440000 # Aceijas 2004
+P_2000 <- 397000/47440000 # Aceijas 2004
+P_2001 <- 397000/47440000 # Aceijas 2004
+P_2002 <- 397000/47440000 # Aceijas 2004
+P_2003 <- 397000/47440000 # Aceijas 2004
+P_2007 <- 400000/46120000 # APH 2007
+P_2011 <- 358000/45450000 # APH 2011
+P_2015 <- 346900/42590000 # APH 2015
+P_2017 <- 350300/42220000 # APH 2017
 
-## duration of sex work (for cessation, gamma)
+# rise in drug use rate per 100,000 between 1991 and 2001 from (Poznyak 2002)
+drug_use_rate <- c(`1991` = 8.7,  `1992` = 9.4,  `1993` = 17.2, `1994` = 17.8, `1995` = 23.9, `1996` = 25.0,
+              `1997` = 21.0, `1998` = 21.2, `1999` = 20.9, `2000` = 22.5, `2001` = 23.3) 
 
-# mean years in sex work by IDU
-duration_sw <- strata_df %>%
-  filter(idu_12m_bin %in% c("Yes", "No"), !is.na(years_in_sw)) %>%
-  group_by(idu_12m_bin) %>%
-  summarise(n    = n(),
-            mean = mean(years_in_sw)) %>%
-  mutate(lower      = 0.5 * mean,
-         upper      = 2 * mean,
-         exit_total = 1 / mean,
-         exit_lower = 1 / upper,      
-         exit_upper = 1 / lower)
+# per capita idu 1991-1997, scaled from the 1998-2003 estimate by new drug dependence per 100,000
+rate_ref <- mean(drug_use_rate[c("1998", "1999", "2000", "2001")])
 
-duration_sw
+# calculate 1991 to 1998
+P_1991 <- P_1998 * drug_use_rate[["1991"]] / rate_ref
+P_1992 <- P_1998 * drug_use_rate[["1992"]] / rate_ref
+P_1993 <- P_1998 * drug_use_rate[["1993"]] / rate_ref
+P_1994 <- P_1998 * drug_use_rate[["1994"]] / rate_ref
+P_1995 <- P_1998 * drug_use_rate[["1995"]] / rate_ref
+P_1996 <- P_1998 * drug_use_rate[["1996"]] / rate_ref
+P_1997 <- P_1998 * drug_use_rate[["1997"]] / rate_ref
 
-## non-HIV mortality (mu)
-e_x      <- 53.2                        # remaining life expectancy, Ukrainian women at age 22
-cmr_pwid <- c(0.91, 0.68, 1.14) / 100   # non-AIDS CMR per PY, female PWID (rate, lower, upper) (Mathers & Degenhardt 2014, Table 3)
+# table of proportion of population who injects by year
+P_all <- tibble(year = c(1991:2003, 2007, 2011, 2015, 2017),
+                P    = c(P_1991, P_1992, P_1993, P_1994, P_1995, P_1996, P_1997,
+                         P_1998, P_1999, P_2000, P_2001, P_2002, P_2003,
+                         P_2007, P_2011, P_2015, P_2017))
+P_all
 
-mu_fsw <- tibble(idu_12m_bin = c("No", "Yes"),
-                 mu          = 1 / e_x + c(0, cmr_pwid[1]),
-                 lower       = 1 / e_x + c(0, cmr_pwid[2]),
-                 upper       = 1 / e_x + c(0, cmr_pwid[3]))
+# plot by year
+plot(P_all$year, 100 * P_all$P, type = "b", xlab = "Year", ylab = "PWID per capita (%)") ## levels out in 1998
 
-mu_fsw
+# transition multiplier from 1991 to 199
 
-## cessation of sex work (gamma)
-gamma_fsw <- duration_sw %>%
-  left_join(select(mu_fsw, idu_12m_bin, mu), by = "idu_12m_bin") %>%
-  transmute(idu_12m_bin,
-            gamma = exit_total - mu,
-            lower = exit_lower - mu,
-            upper = exit_upper - mu)
+# cessation of injecting per year
+eps_pwid <- eps_F$rate[1] / 100 # per year cessation
 
-gamma_fsw
+# tau at the midpoint of data from 2013, 2015, 2017, 2021 surveys
+P_ref   <- mean(c(P_2015, P_2017))
+tau_ref <- eps_pwid * P_ref / (1 - P_ref)
+
+# constant tau that takes the proportion who inject from its 1991 to its 1996 level
+P_bar <- mean(c(P_1991, P_1992, P_1993, P_1994, P_1995, P_1996))
+tau_early <- ((P_1996 - P_1991) / 5 + eps_pwid * P_bar) / (1 - P_bar)
+tau_mult_early <- tau_early / tau_ref
+tau_mult_early
+
+# proportion of FSWs who inject drugs in 1991
+
+# step 1: ratio of FSW to GP injecting, IBBS rounds with a matching P_ year only
+fsw_idu_gp_ratio_p <- strata_df %>%
+  filter(!is.na(idu_12m_bin)) %>%
+  group_by(year, street_sw_bin) %>%
+  summarise(fsw_idu = mean(idu_12m_bin == "Yes"), .groups = "drop") %>%
+  inner_join(P_all, by = "year") %>%
+  mutate(ratio = fsw_idu / P)
+fsw_idu_gp_ratio_p
+
+# step 2: average ratio across rounds
+ratio_mean <- mean(fsw_idu_gp_ratio$ratio)
+ratio_mean
+
+# step 3: scale to 1991
+idu_fsw_1991 <- P_1991 * ratio_mean
+P_1991
+idu_fsw_1991
+
+# step 4: add uncertainty 
+kappa_F_I_1991_p <- fsw_idu_gp_ratio_p %>%
+  group_by(street_sw_bin) %>%
+  summarise(ratio = mean(ratio)) %>%
+  mutate(prop  = P_1991 * ratio,
+         lower = prop / 2,
+         upper = prop * 2)
+kappa_F_I_1991_p
+
+# ART uptake (alpha_F), prior
+alpha_F <- tibble(lower = 0, upper = 0.3)
+
+# loss to care from ART (l_F), per year
+l_F <- tibble(lower = 0.109, upper = 0.158)
+
+# HIV prevalence among FSWs in 1991 (z_0_F), prior
+z_0_F <- tibble(lower = 0, upper = 0.001)
 
 ## client parameters
 
-# client non-HIV mortality (mu_C)
-mu_C <- 388.8 / 100000
+# total exit rate (clients)
+exit_rate_C <- clients_combined_clean %>%
+  filter(idu_12m_bin %in% c("Yes", "No"), !is.na(years_buying)) %>%
+  mutate(status = if_else(idu_12m_bin == "Yes", "Current", "Never")) %>%
+  group_by(status) %>%
+  summarise(n = n(), mean = mean(years_buying)) %>%
+  mutate(lower = 0.5 * mean, upper = 2 * mean,
+         exit_total = 1 / mean, exit_lower = 1 / upper, exit_upper = 1 / lower)
 
+exit_rate_C
+exit_rate_C$mean
+# non-HIV death rate (mu_C)
+life_expectancy_C <- 66.3   # male life expectancy at birth, Ukraine
+age_starting_buying <- mean(clients_combined_clean$age_first_paid_numeric, na.rm = TRUE)
+age_starting_buying
+e_x_C <- life_expectancy_C - age_starting_buying # remaining life expectancy
+
+cmr_pwid_m <- c(1.35, 1.19, 1.52) / 100   # non-AIDS CMR per PY, male PWID (Mathers & Degenhardt 2014, Table 3)
+
+mu_C_N <- 1 / e_x_C
+mu_C_N
+
+mu_C_I <- 1 / e_x_C + cmr_pwid_m[1]
+mu_C_I
+
+mu_C <- c(Never = mu_C_N, Current = mu_C_I)
 mu_C
 
-# years buying sex by IDU (for cessation, gamma_C)
-duration_client <- clients_combined_clean %>%
-  filter(idu_12m_bin %in% c("Yes", "No"), !is.na(years_buying)) %>%
-  group_by(idu_12m_bin) %>%
-  summarise(n    = n(),
-            mean = mean(years_buying)) %>%
-  mutate(lower      = 0.5 * mean,
-         upper      = 2 * mean,
-         exit_total = 1 / mean,
-         exit_lower = 1 / upper,
-         exit_upper = 1 / lower)
-
-duration_client
-
-# client non-HIV mortality by IDU: male mortality, plus excess non-AIDS mortality for injecting
-cmr_pwid_m <- c(1.35, 1.19, 1.52) / 100   # non-AIDS CMR per PY, male PWID (rate, lower, upper) (Mathers & Degenhardt 2014, Table 3)
-
-mu_client <- tibble(idu_12m_bin = c("No", "Yes"),
-                    mu          = mu_C + c(0, cmr_pwid_m[1]),
-                    lower       = mu_C + c(0, cmr_pwid_m[2]),
-                    upper       = mu_C + c(0, cmr_pwid_m[3]))
-
-mu_client
-
-# cessation of buying sex (gamma_C) = total exit rate minus non-HIV mortality
-gamma_client <- duration_client %>%
-  left_join(select(mu_client, idu_12m_bin, mu), by = "idu_12m_bin") %>%
-  transmute(idu_12m_bin,
+# cessation of buying sex (gamma_C)
+gamma_C <- exit_rate_C %>%
+  mutate(mu = mu_C[status]) %>%
+  transmute(status,
             gamma = exit_total - mu,
             lower = exit_lower - mu,
             upper = exit_upper - mu)
+gamma_C
 
-gamma_client
+gamma_C_N <- gamma_C %>% filter(status == "Never")
+gamma_C_I <- gamma_C %>% filter(status == "Current")
 
+# check whether FSW proportions are similar to client proportions
 
+# all
+fsw_all <- na.omit(strata_df$idu_12m_bin)
+cl_all  <- na.omit(clients_combined_clean$idu_12m_bin)
+prop.test(c(sum(fsw_all == "Yes"), sum(cl_all == "Yes")),
+          c(length(fsw_all), length(cl_all)))
 
+# new (0-2 years)
+fsw_new <- na.omit(strata_df$idu_12m_bin[strata_df$years_in_sw <= 2])
+cl_new  <- na.omit(clients_combined_clean$idu_12m_bin[clients_combined_clean$years_buying <= 2])
+prop.test(c(sum(fsw_new == "Yes"), sum(cl_new == "Yes")),
+          c(length(fsw_new), length(cl_new)))
 
-# mean client age
-mean(clients_combined_clean$age_numeric, na.rm = TRUE)                                                  # mean client age
-tapply(clients_combined_clean$age_numeric, clients_combined_clean$year, mean, na.rm = TRUE)             # by survey year
+# proportion of clients injecting in 1991 (kappa_C_I_1991)
+client_idu_gp_ratio <- clients_combined_clean %>%
+  filter(!is.na(idu_12m_bin)) %>%
+  group_by(year) %>%
+  summarise(client_idu = mean(idu_12m_bin == "Yes")) %>%
+  mutate(P = approx(P_all$year, P_all$P, xout = year)$y,
+         ratio = client_idu / P)
+client_idu_gp_ratio
 
-# years buying sex among clients (for exit)
-T_C <- clients_combined_clean %>%
-  summarise(n     = sum(!is.na(years_buying)),
-            T_C   = mean(years_buying, na.rm = TRUE),
-            se    = sd(years_buying, na.rm = TRUE) / sqrt(n)) %>%
-  mutate(lower = T_C - 1.96 * se,
-         upper = T_C + 1.96 * se)
+kappa_C_I_1991 <- P_1991 * mean(client_idu_gp_ratio$ratio)
+kappa_C_I_1991
 
-T_C
+# multiplier on starting injecting, clients vs FSWs (theta_C_tau), prior
+theta_C_tau <- tibble(lower = 0, upper = 1)
+
+# stopping injecting among clients (eps_C), same as FSWs
+eps_C <- eps_F
+
+# ART uptake (alpha_C), prior
+alpha_C <- tibble(lower = 0, upper = 0.3)
+
+# loss to care from ART (l_C), per year
+l_C <- tibble(lower = 0.109, upper = 0.158)
+
+# HIV prevalence among clients in 1991 (z_0_C), prior
+z_0_C <- tibble(lower = 0, upper = 0.001)
+
+## population size estimates
 
 # fsws seen by clients
 client_fsw_partners_12m <- clients_combined_clean %>%
@@ -912,27 +1021,23 @@ client_fsw_partners_12m <- clients_combined_clean %>%
 
 client_fsw_partners_12m
 
-# paid sex contacts in past 12 months among clients
-client_paid_contacts_12m <- clients_combined_clean %>%
-  group_by(year) %>%
-  summarise(n = sum(!is.na(paid_sex_contacts_12m)),
-            mean = mean(paid_sex_contacts_12m, na.rm = TRUE),
-            median = median(paid_sex_contacts_12m, na.rm = TRUE))
-
-client_paid_contacts_12m
-
-### calibration targets
+# restrict to rounds with regular and irregular clients
+c_year_data <- strata_df %>%
+  filter(year %in% c(2015, 2017, 2021),
+         !is.na(sw_partners_reg_clients_30d),
+         !is.na(sw_partners_irreg_clients_30d))
 
 # client population size implied by FSW and client reports, across the plausible range of m
-N_F <- 80000
 c_C <- weighted.mean(client_fsw_partners_12m$mean, client_fsw_partners_12m$n)
 
-reg_12m   <- mean(as.numeric(c_year_data$sw_partners_reg_clients_30d))
+reg_30d   <- mean(as.numeric(c_year_data$sw_partners_reg_clients_30d))
 irreg_30d <- mean(as.numeric(c_year_data$sw_partners_irreg_clients_30d))
 
 N_C_by_m <- tibble(m = c(3, 6)) %>%
-  mutate(c_F = reg_12m + m * irreg_30d,
-         N_C = N_F * c_F / c_C)
+  mutate(c_F     = reg_30d + m * irreg_30d,
+         N_C     = N_F$N     * c_F / c_C,
+         N_C_low = N_F$lower * c_F / c_C,
+         N_C_upp = N_F$upper * c_F / c_C)
 
 N_C_by_m
 
@@ -979,33 +1084,35 @@ print(fsw_hiv_prev, n = Inf)
 
 # ART coverage among FSWs living with HIV, by year (ART not recorded 2009, 2011)
 
+# check missing ART answers among HIV+ by year (a change in skip patterns could inflate 2021)
+hiv_data %>%
+  filter(hiv_pos) %>%
+  group_by(year) %>%
+  summarise(N_hiv = n(),
+            art_yes = sum(art_current_bin == "Yes", na.rm = TRUE),
+            art_no  = sum(art_current_bin == "No",  na.rm = TRUE),
+            art_missing = sum(!art_current_bin %in% c("Yes", "No")))
+
 # keep FSWs living with HIV with ART status
 art_data <- hiv_data %>%
   filter(hiv_pos, art_current_bin %in% c("Yes", "No"))
 
-# by group and year
-fsw_art_cov <- art_data %>%
-  group_by(year, street_sw_bin, idu_12m_bin) %>%
+# check whether coverage changes by year and strata
+fit_art <- glm(I(art_current_bin == "Yes") ~ factor(year) + street_sw_bin + idu_12m_bin,
+               data = art_data, family = binomial)
+summary(fit_art)
+
+# changes by idu and year so presenting these
+fsw_art_cov_idu <- art_data %>%
+  group_by(year, idu_12m_bin) %>%
   summarise(n_art = sum(art_current_bin == "Yes"),
-            N = n()) %>%
+            N = n(), .groups = "drop") %>%
   mutate(cov = n_art / N,
          lci = qbeta(0.025, n_art, N - n_art + 1),
          uci = qbeta(0.975, n_art + 1, N - n_art))
+fsw_art_cov_idu
 
-print(fsw_art_cov, n = Inf)
-
-# all groups together, by year
-fsw_art_cov_all <- art_data %>%
-  group_by(year) %>%
-  summarise(n_art = sum(art_current_bin == "Yes"),
-            N = n()) %>%
-  mutate(cov = n_art / N,
-         lci = qbeta(0.025, n_art, N - n_art + 1),
-         uci = qbeta(0.975, n_art + 1, N - n_art))
-
-fsw_art_cov_all
-
-## clients caliobration targets
+## clients calibration targets
 
 # HIV prevalence among clients, by year
 client_hiv_prev <- clients_combined_clean %>%
@@ -1036,36 +1143,123 @@ client_art_cov <- clients_combined_clean %>%
 
 client_art_cov
 
+# proportion of clients injecting, and HIV prevalence by injecting status, by year
+client_hiv_idu <- clients_combined_clean %>%
+  filter(!is.na(idu_12m_bin), !is.na(hiv_test_rslt_bin)) %>%
+  group_by(year, idu_12m_bin) %>%
+  summarise(n = n(), prev = mean(hiv_test_rslt_bin == "Positive"), .groups = "drop") ## non-IDU clients ~3-4% HIV+ both years; IDU clients 59% (17/29) in 2009, 18% (23/125) in 2014
+
+client_hiv_idu
+
 ## save model parameters
-saveRDS(list(strata                 = strata,
-             omega_by_year          = omega_by_year,
-             phi                    = phi,
-             sb_ends                = sb_ends,
-             beta_sb_idu            = beta_sb_idu,
-             pi_idu                 = pi_idu,
-             art_ratio              = art_ratio,
-             fsw_client_inject_12m  = fsw_client_inject_12m,
-             fsw_client_inject_30d  = fsw_client_inject_30d,
-             client_paid_fsw_inject = client_paid_fsw_inject,
-             k_by_year              = k_by_year,
-             k_overall              = k_overall,
-             k_period               = k_period,
-             acts_overall           = acts_overall,
-             condom_by_year         = condom_by_year,
-             condom_overall         = condom_overall,
-             years_prior            = years_prior,
-             T_C                    = T_C,
-             client_fsw_partners_12m  = client_fsw_partners_12m,
-             client_paid_contacts_12m = client_paid_contacts_12m,
-             age_first_sw_avg       = age_first_sw_avg,
-             mu_fsw                 = mu_fsw,
-             duration_sw            = duration_sw,
-             gamma_fsw              = gamma_fsw,
-             mu_C                   = mu_C,
-             clients_reg_irreg      = clients_reg_irreg,
-             c_C                    = c_C,
-             phi_client             = phi_client),
-        "model_parameters.rds")
+saveRDS(list(
+  # strata and population
+  strata                  = strata,
+  N_F                     = N_F,
+  omega_by_year           = omega_by_year,
+  omega_entry             = omega_entry,
+
+  # FSW entry
+  phi_F_I                 = phi_F_I,
+  phi_F_X                 = phi_F_X,
+  phi_F_N                 = phi_F_N,
+  phi_F                   = phi_F,
+  phi_F_SB                = phi_F_SB,
+  or_F_SB_I               = or_F_SB_I,
+  beta_F_SB_X             = beta_F_SB_X,
+  pi_F_I                  = pi_F_I,
+  pi_F_D                  = pi_F_D,
+  r_F_zeta                = r_F_zeta,
+
+  # client entry
+  phi_C_I                 = phi_C_I,
+  phi_C_X                 = phi_C_X,
+  phi_C_N                 = phi_C_N,
+  phi_C                   = phi_C,
+  pi_C_I                  = pi_C_I,
+  r_C_zeta                = r_C_zeta,
+
+  # injecting transmission
+  beta_inj                = beta_inj,
+  q_F                     = q_F,
+  q_C                     = q_C,
+  q                       = q,
+  J_F                     = J_F,
+  J_C                     = J_C,
+  J                       = J,
+  z_PWID                  = z_PWID,
+  w_PWID                  = w_PWID,
+  n_F                     = n_F,
+  n_C                     = n_C,
+  n                       = n,
+  RR_NSP                  = RR_NSP,
+  e_ART                   = e_ART,
+
+  # sexual transmission
+  beta_F_sex              = beta_F_sex,
+  RR_F_cond               = RR_F_cond,
+  beta_C_sex              = beta_C_sex,
+  RR_C_cond               = RR_C_cond,
+  k_F_ip                  = k_F_ip,
+  s                       = s,
+  u_F_I                   = u_F_I,
+  u_F_X                   = u_F_X,
+  u_F_N                   = u_F_N,
+  u_F                     = u_F,
+  HR_rape                 = HR_rape,
+  v_F_indoor              = v_F_indoor,
+  RR_rapeSB               = RR_rapeSB,
+  e_ART_S                 = e_ART_S,
+  a_I                     = a_I,
+  a_N                     = a_N,
+
+  # FSW exit
+  exit_rate               = exit_rate,
+  mu_F_N                  = mu_F_N,
+  mu_F_X                  = mu_F_X,
+  mu_F_I                  = mu_F_I,
+  mu_F                    = mu_F,
+  gamma_F                 = gamma_F,
+  gamma_F_N               = gamma_F_N,
+  gamma_F_X               = gamma_F_X,
+  gamma_F_I               = gamma_F_I,
+
+  # FSW transitions between strata
+  psi_F                   = psi_F,
+  rho_F                   = rho_F,
+  tau_F                   = tau_F,
+  eps_F                   = eps_F,
+  transition_params       = transition_params,
+
+  # injecting history and starting conditions
+  P_all                   = P_all,
+  tau_ref                 = tau_ref,
+  tau_mult_early          = tau_mult_early,
+  kappa_F_1991            = kappa_F_1991,
+  alpha_F                 = alpha_F,
+  l_F                     = l_F,
+  z_0_F                   = z_0_F,
+
+  # clients
+  exit_rate_C             = exit_rate_C,
+  mu_C_N                  = mu_C_N,
+  mu_C_I                  = mu_C_I,
+  mu_C                    = mu_C,
+  gamma_C                 = gamma_C,
+  gamma_C_N               = gamma_C_N,
+  gamma_C_I               = gamma_C_I,
+  kappa_C_I_1991          = kappa_C_I_1991,
+  theta_C_tau             = theta_C_tau,
+  eps_C                   = eps_C,
+  alpha_C                 = alpha_C,
+  l_C                     = l_C,
+  z_0_C                   = z_0_C,
+  client_fsw_partners_12m = client_fsw_partners_12m,
+  c_C                     = c_C,
+  reg_30d                 = reg_30d,
+  irreg_30d               = irreg_30d,
+  N_C_by_m                = N_C_by_m),
+  "model_parameters.rds")
 
 ## print parameters
 estimates <- readRDS("model_parameters.rds")
@@ -1084,85 +1278,30 @@ saveRDS(list(obs_shares      = obs_shares,
              client_hiv_idu  = client_hiv_idu,
              client_art_cov  = client_art_cov),
         "calibration_targets.rds")
-        
 
+calibration <- readRDS("calibration_targets.rds")
 
-## population size estimates
+# make a word document of parameters
+add_section <- function(doc, title, objs) {
+  doc <- body_add_par(doc, title, style = "heading 1")
+  for (nm in names(objs)) {
+    x <- objs[[nm]]
+    if (!is.data.frame(x)) { # vectors and single values become a small table
+      x <- tibble(name  = if (is.null(names(x))) "" else names(x),
+                  value = unname(x))
+    }
+    x <- x %>%
+      ungroup() %>%
+      mutate(across(where(is.numeric), ~ signif(.x, 3)))
+    doc <- doc %>%
+      body_add_par(nm, style = "heading 2") %>%
+      body_add_flextable(autofit(flextable(x)))
+  }
+  doc
+}
 
-# make a table with 4 rows, one for each FSW group:
-fsw_2009 <- tibble(street_sw_bin = c("No", "Yes", "No", "Yes"),
-                   idu_12m_bin   = c("No", "No", "Yes", "Yes"),
-                   N_F = 67425 * with(filter(omega_entry, year == 2009), ## number of FSWs in each group in 2009 multiplied by FSW size
-                                      c(never_nonSB + former_nonSB, never_SB + former_SB, current_nonSB, current_SB))) %>%
-  left_join(clients_reg_irreg, by = c("street_sw_bin", "idu_12m_bin")) ## add mean regular and mean irregular clients
-fsw_2009
-
-# client population across m = 3-6: partnerships counted by FSWs / FSWs per client per year
-tibble(m = 3:6) %>%
-  mutate(N_C     = sapply(m, function(x) sum(fsw_2009$N_F * (fsw_2009$R + x * fsw_2009$I)) / c_C),
-         N_C_IDU = phi_client$phi_client * N_C,
-         N_C_non = N_C - N_C_IDU)
-
-
-## archive
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# proportion of clients injecting, and HIV prevalence by injecting status, by year
-client_hiv_idu <- clients_combined_clean %>%
-  filter(!is.na(idu_12m_bin), !is.na(hiv_test_rslt_bin)) %>%
-  group_by(year, idu_12m_bin) %>%
-  summarise(n = n(), prev = mean(hiv_test_rslt_bin == "Positive"), .groups = "drop") ## non-IDU clients ~3-4% HIV+ both years; IDU clients 59% (17/29) in 2009, 18% (23/125) in 2014
-
-client_hiv_idu
-
-
-
-
-
-
-
-# overall, by typology and IDU
-c_year_overall <- c_year_data %>%
-  group_by(street_sw_bin, idu_12m_bin) %>%
-  summarise(n = n(),
-            mean = mean(clients_12m),
-            se = sd(clients_12m) / sqrt(n)) %>%
-  mutate(lci = mean - 1.96 * se,
-         uci = mean + 1.96 * se)
-
-c_year_overall
-
-c_year_data %>%
-  ungroup() %>%
-  summarise(n = n(),
-            mean = mean(clients_12m),
-            se = sd(clients_12m) / sqrt(n)) %>%
-  mutate(lci = mean - 1.96 * se,
-         uci = mean + 1.96 * se)
-
-c_year_data %>%
-  summarise(reg   = mean(as.numeric(sw_partners_reg_clients_30d)),
-            irreg = mean(as.numeric(sw_partners_irreg_clients_30d)) * 12)
-
-# regular and irregular clients per month, by typology and IDU (2015, 2017, 2021)
-clients_reg_irreg <- c_year_data %>%
-  group_by(street_sw_bin, idu_12m_bin) %>%
-  summarise(n = n(),
-            R = mean(as.numeric(sw_partners_reg_clients_30d)),
-            I = mean(as.numeric(sw_partners_irreg_clients_30d)),
-            .groups = "drop")
-
-clients_reg_irreg
-
+read_docx() %>%
+  add_section("Model parameters", estimates) %>%
+  add_section("Calibration targets", calibration) %>%
+  print(target = "model_parameters_and_targets.docx")
+       
