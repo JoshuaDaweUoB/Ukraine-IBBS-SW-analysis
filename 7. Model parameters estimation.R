@@ -1,7 +1,6 @@
 ## load packages
 pacman::p_load(dplyr, tidyr, tibble, haven, officer, flextable)
 
-pacman::p_load(officer, flextable)
 ## set wd
 setwd("C:/Users/vl22683/OneDrive - University of Bristol/Documents/PhD Chapter Writing/Chapter 6 - Ukraine FSWs IDU violence and HIV/data/SW data")
 
@@ -382,24 +381,27 @@ print(omega_entry, width = Inf)
 ## injecting risk parameters
 
 # per-inection HIV transmission probability with shared syringe (beta_inj)
-beta_inj <- tibble(P = 0.063,
-                   lower = 0.041,
-                   upper = 0.02)
+beta_inj <- tibble(P     = 0.0063,
+                   lower = 0.0041,
+                   upper = 0.0092)
 beta_inj
 
-# percent of injections with sterile syringe among FSWs (q_F)
-q_F <- tibble(P = 0.96,
-              lower = 0.94,
-              upper = 0.97)
-q_F
+# proportion of injections with sterile syringe (q_F, q_C), uniform prior, calibrated
+prop_upper <- function(x) {
+  x   <- as.numeric(x[!is.na(x)])
+  fit <- glm(x ~ 1, family = binomial)
+  plogis(confint.default(fit))[2]
+}
 
-# percent of injections with sterile syringe among clients (q_C)
-q_C <- tibble(P = 0.95,
-              lower = 0.94,
-              upper = 0.96)
-q_C
+q_prior <- function(data) {
+  sterile <- data$used_syringe_lastinject[data$used_syringe_lastinject %in% c(1, 2)] == 1
+  tibble(lower = 1 - prop_upper(data$used_syringe_30d_bin),
+         upper = prop_upper(sterile))
+}
 
-# percent of injections with sterile syringe among FSWs and clients (q)
+q_F <- q_prior(pwid %>% filter(sex == "female", sw_sell_90d_bin == 1))
+q_C <- q_prior(pwid %>% filter(sex == "male",   sw_buy_90d_bin  == 1))
+
 q <- bind_rows(q_F %>% mutate(status = "FSWs"),
                q_C %>% mutate(status = "Clients"))
 q
@@ -515,9 +517,6 @@ RR_NSP <- tibble(rr = 0.42,
                  upper = 0.81)
 RR_NSP
 
-# reduction in per-injection HIV transmission when the injecting partner living with HIV is on ART
-
-
 # reduction in per-injection transmission when the PWID partner is on ART: proportion of PWID on ART who are virally suppressed (<1000 copies/mL)
 e_ART <- pwid_art_df %>%
   filter(art_on == 1, vs_art %in% c(0, 1)) %>%
@@ -532,29 +531,22 @@ e_ART
 ## sexual risk parameters
 
 # per-act probability of HIV transmission from male to female without a condom (beta_F_sex)
-beta_F_sex <- tibble(P = 0.08,
-                     lower = 0.06,
-                     upper = 0.11)
+beta_F_sex <- tibble(P = 0.0008,
+                     lower = 0.0006,
+                     upper = 0.0011)
 beta_F_sex
 
-# RR of HIV transmission from male to female when condom is used
-RR_F_cond <- tibble(RR = 0.31,
-                    lower = 0.20,
-                    upper = 0.48)
-RR_F_cond
-
+# RR of HIV transmission when condom is used, both directions (RR_cond), Giannou 2016
+RR_cond <- tibble(RR    = 0.29,
+                  lower = 0.20,
+                  upper = 0.43)
+RR_cond
 
 # per-act probability of HIV transmission from female to male without a condom (beta_C_sex)
-beta_C_sex <- tibble(P = 0.04,
-                     lower = 0.01,
-                     upper = 0.14)
+beta_C_sex <- tibble(P = 0.0004,
+                     lower = 0.0001,
+                     upper = 0.0014)
 beta_C_sex
-
-# RR of HIV transmission from female to male when condom is used (RR_C_cond)
-RR_C_cond <- tibble(RR = 44,
-                    lower = 0.24,
-                    upper = 0.80)
-RR_C_cond
 
 # mean number of clients in past 30 days (k_F_ip)
 
@@ -714,6 +706,68 @@ a_I
 # proportion of clients who inject, among clients of non-IDU FSWs (a_N)
 a_N <- mixing$p_adj[mixing$idu_12m_bin == "No"]
 a_N
+
+# check of mixing: FSWs who inject, injecting clients and drug use before sex with clients (2013-2021)
+idu_client_drugs <- sw_combined_clean %>%
+  filter(year %in% c(2013, 2015, 2017, 2021),
+         idu_12m_bin %in% c("Yes", "No"),
+         client_inject_30d_3cat %in% c("Yes", "No"),
+         !is.na(sex_with_drugs_30d_bin)) %>%
+  droplevels()
+
+# proportion with an injecting client and proportion using drugs before sex, by FSW injecting status
+idu_client_drugs %>%
+  group_by(idu_12m_bin) %>%
+  summarise(n             = n(),
+            inject_client = mean(client_inject_30d_3cat == "Yes"),
+            drugs_pre_sex = mean(sex_with_drugs_30d_bin == "Yes"),
+            both          = mean(client_inject_30d_3cat == "Yes" & sex_with_drugs_30d_bin == "Yes"))
+
+# among FSWs who inject: drug use before sex by whether they had an injecting client
+idu_client_drugs %>%
+  filter(idu_12m_bin == "Yes") %>%
+  count(client_inject_30d_3cat, sex_with_drugs_30d_bin) %>%
+  group_by(client_inject_30d_3cat) %>%
+  mutate(prop = n / sum(n))
+
+fit_idu_client_drugs <- glm(sex_with_drugs_30d_bin ~ client_inject_30d_3cat + factor(year),
+                            data   = filter(idu_client_drugs, idu_12m_bin == "Yes"),
+                            family = binomial)
+
+exp(cbind(OR = coef(fit_idu_client_drugs), confint.default(fit_idu_client_drugs)))
+
+# proportion of shared injections among FSWs who inject that are with clients (m_F_C), uniform prior, calibrated
+# upper bound: proportion of FSWs who inject with an injecting client and drug use before sex with clients
+m_F_C <- tibble(lower = 0,
+                upper = idu_client_drugs %>%
+                  filter(idu_12m_bin == "Yes") %>%
+                  summarise(p = mean(client_inject_30d_3cat == "Yes" & sex_with_drugs_30d_bin == "Yes")) %>%
+                  pull(p))
+m_F_C
+
+# mixing by typology
+sb_client_inject <- sw_combined_clean %>%
+  filter(year %in% c(2013, 2015, 2017, 2021),
+         street_sw_bin %in% c("Yes", "No"),
+         idu_12m_bin %in% c("Yes", "No"),
+         client_inject_30d_3cat %in% c("Yes", "No"),
+         sw_partners_clients_30d > 0) %>%
+  droplevels()
+
+# proportion with an injecting client, by typology and FSW injecting status
+sb_client_inject %>%
+  group_by(street_sw_bin, idu_12m_bin) %>%
+  summarise(n             = n(),
+            inject_client = mean(client_inject_30d_3cat == "Yes"),
+            k_median      = median(sw_partners_clients_30d),
+            .groups       = "drop")
+
+# number of clients and year
+fit_sb_client_inject <- glm(client_inject_30d_3cat ~ street_sw_bin + idu_12m_bin +
+                              log(sw_partners_clients_30d) + factor(year),
+                            data = sb_client_inject, family = binomial)
+
+exp(cbind(OR = coef(fit_sb_client_inject), confint.default(fit_sb_client_inject)))
 
 ## FSW parameters
 
@@ -875,14 +929,19 @@ plot(P_all$year, 100 * P_all$P, type = "b", xlab = "Year", ylab = "PWID per capi
 
 # cessation of injecting per year
 eps_pwid <- eps_F$rate[1] / 100 # per year cessation
+eps_pwid # rate of stopping injecting per year
 
 # tau at the midpoint of data from 2013, 2015, 2017, 2021 surveys
 P_ref   <- mean(c(P_2015, P_2017))
-tau_ref <- eps_pwid * P_ref / (1 - P_ref)
+tau_ref <- (eps_pwid * P_ref) / (1 - P_ref)
+P_ref # mean population prevalence in 2015 and 2017
+tau_ref # rate of injecting needed to keep injecting prevalence stable
 
 # constant tau that takes the proportion who inject from its 1991 to its 1996 level
 P_bar <- mean(c(P_1991, P_1992, P_1993, P_1994, P_1995, P_1996))
 tau_early <- ((P_1996 - P_1991) / 5 + eps_pwid * P_bar) / (1 - P_bar)
+tau_early # rate of injecting needed to raise 1991 level to 1996 level
+
 tau_mult_early <- tau_early / tau_ref
 tau_mult_early
 
@@ -898,7 +957,7 @@ fsw_idu_gp_ratio_p <- strata_df %>%
 fsw_idu_gp_ratio_p
 
 # step 2: average ratio across rounds
-ratio_mean <- mean(fsw_idu_gp_ratio$ratio)
+ratio_mean <- mean(fsw_idu_gp_ratio_p$ratio)
 ratio_mean
 
 # step 3: scale to 1991
@@ -1194,12 +1253,12 @@ saveRDS(list(
   n                       = n,
   RR_NSP                  = RR_NSP,
   e_ART                   = e_ART,
+  m_F_C                   = m_F_C,
 
   # sexual transmission
   beta_F_sex              = beta_F_sex,
-  RR_F_cond               = RR_F_cond,
+  RR_cond                 = RR_cond,
   beta_C_sex              = beta_C_sex,
-  RR_C_cond               = RR_C_cond,
   k_F_ip                  = k_F_ip,
   s                       = s,
   u_F_I                   = u_F_I,
@@ -1235,7 +1294,7 @@ saveRDS(list(
   P_all                   = P_all,
   tau_ref                 = tau_ref,
   tau_mult_early          = tau_mult_early,
-  kappa_F_1991            = kappa_F_1991,
+  kappa_F_I_1991_p        = kappa_F_I_1991_p,
   alpha_F                 = alpha_F,
   l_F                     = l_F,
   z_0_F                   = z_0_F,
@@ -1272,8 +1331,7 @@ for (nm in names(estimates)) {
 ## save calibration targets
 saveRDS(list(obs_shares      = obs_shares,
              fsw_hiv_prev    = fsw_hiv_prev,
-             fsw_art_cov     = fsw_art_cov,
-             fsw_art_cov_all = fsw_art_cov_all,
+             fsw_art_cov_idu = fsw_art_cov_idu,
              client_hiv_prev = client_hiv_prev,
              client_hiv_idu  = client_hiv_idu,
              client_art_cov  = client_art_cov),

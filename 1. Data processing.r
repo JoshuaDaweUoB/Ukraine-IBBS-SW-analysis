@@ -710,6 +710,7 @@ rename_map_2015 <- c(
   typology_primary_30d = "B3.7 . Please tell me , among the following ways to find your clients what is the PRIMARY for you?",
   aids_center_bin = "G14. Please say if you are registered in the AIDS center?",
   alcohol_30d_num = "С1. How often did you use alcohol or Alco pops in the LAST MONTH [30 days]?",
+  sex_with_drugs_30d = "С5_2 How often did you use the following during the LAST MONTH [30 days] before a sexual contact(s) with your client(s) from whom you received the remuneration? Narcotic substances",
   idu_12m_bin = "С3. Have you injected drugs (with the syringe) in the last 12 months?",
   idu_30d_bin = "С4. Have you injected drugs in the last 30 days (last month)?",
   idu_30d_num = "С4_1. Have you injected drugs in the last 30 days (last month)? - If “yes”, how often?",
@@ -866,6 +867,7 @@ rename_map_2017 <- c(
   typology_primary_30d = "B3.7 . Please tell me, among the following ways to find your clients what is the PRIMARY for you?",
   aids_center_bin = "G12. Please say if you are registered in the AIDS center?",
   alcohol_30d_num = "С1. How many times in the last 30 days have you used alcohol drinks?",
+  sex_with_drugs_30d = "С7_2 How often did you use the Narcotic substances during the LAST MONTH [30 days] before a sexual contact(s) with your client(s) from whom you received the remuneration?",
   drugs_12m_bin = "С2. Some people try to use various drugs. Do you use / Did you use any non-injection drugs?",
   idu_12m_bin = "C4. Have you injected drugs (with the syringe)?",
   used_syringe_last = "С6. Did you used sterile syringe and needle when you last injected drug?",
@@ -1045,6 +1047,7 @@ rename_map_2021 <- c(
   typology_primary_30d = "b10 What method of search do you consider the main one for yourself",
   aids_center_bin = "k2 Were you registered as person living with HIV in a medical facility (e.g.  AIDS Center?)",
   alcohol_30d_num = "c4 How many times during the last month (30 days) did you use alcohol drinks?",
+  sex_with_drugs_30d = "c12_2 How often in the last month (30 days) before sexual intercourse with the client, you used DRUGS",
   idu_ever_bin = "c6 Have you used any injectable drugs (with a syringe) or not?",
   used_syringe_last = "c9 Did you use a sterile needle and syringe during your last injecting drug use or not?",
   ngo_condom_12m = "f6_1 Have you received following free items, from NGO or social worker within the last 12 months? - Male condoms",
@@ -1861,6 +1864,71 @@ sw_combined_raw <- sw_combined_raw %>%
 table(sw_combined_raw$alcohol_30d_bin, useNA = "ifany")
 table(sw_combined_raw$alcohol_30d_use_5cat, useNA = "ifany")
 
+# drug use before sex with clients in past 30 days (2013, 2015, 2017, 2021)
+# check answer categories first and adjust the patterns below if any are missed
+table(sw_combined_raw$year, sw_combined_raw$sex_with_drugs_30d, useNA = "ifany")
+
+# proportion of sex acts with clients preceded by drug use (answer categories are % of cases)
+sw_combined_raw <- sw_combined_raw %>%
+  mutate(
+    sex_with_drugs_30d_numeric = case_when(
+      grepl("Never|Did not use|Didn.t use|Has not used", sex_with_drugs_30d, ignore.case = TRUE) ~ 0,
+      grepl("Rarely", sex_with_drugs_30d, ignore.case = TRUE) ~ 0.10,
+      grepl("Sometimes", sex_with_drugs_30d, ignore.case = TRUE) ~ 0.25,
+      grepl("half", sex_with_drugs_30d, ignore.case = TRUE) ~ 0.50,
+      grepl("most", sex_with_drugs_30d, ignore.case = TRUE) ~ 0.75,
+      grepl("Always", sex_with_drugs_30d, ignore.case = TRUE) ~ 1,
+      TRUE ~ NA_real_  # don't know, refusal, not asked
+    ),
+
+    # any drug use before sex with clients
+    sex_with_drugs_30d_bin = factor(
+      case_when(
+        sex_with_drugs_30d_numeric == 0 ~ 0,
+        sex_with_drugs_30d_numeric > 0 ~ 1,
+        TRUE ~ NA_real_
+      ),
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    )
+  )
+
+table(sw_combined_raw$sex_with_drugs_30d, sw_combined_raw$sex_with_drugs_30d_numeric, useNA = "ifany")
+table(sw_combined_raw$year, sw_combined_raw$sex_with_drugs_30d_bin, useNA = "ifany")
+
+# checks: how the variables are stored
+class(sw_combined_raw$sex_with_drugs_30d)
+class(sw_combined_raw$sex_with_drugs_30d_numeric)
+class(sw_combined_raw$sex_with_drugs_30d_bin)
+levels(sw_combined_raw$sex_with_drugs_30d_bin)
+
+# checks: raw answers by year
+sw_combined_raw %>%
+  count(year, sex_with_drugs_30d) %>%
+  print(n = Inf)
+
+# checks: raw answers that were not assigned a score (should only be don't know / refusal / not asked)
+sw_combined_raw %>%
+  filter(!is.na(sex_with_drugs_30d), is.na(sex_with_drugs_30d_numeric)) %>%
+  count(year, sex_with_drugs_30d) %>%
+  print(n = Inf)
+
+# checks: raw answer -> score -> binary
+sw_combined_raw %>%
+  count(sex_with_drugs_30d, sex_with_drugs_30d_numeric, sex_with_drugs_30d_bin) %>%
+  print(n = Inf)
+
+# checks: binary is No when proportion is 0 and Yes when proportion is above 0 (both should return 0 rows)
+sw_combined_raw %>%
+  filter(sex_with_drugs_30d_numeric == 0, sex_with_drugs_30d_bin != "No")
+
+sw_combined_raw %>%
+  filter(sex_with_drugs_30d_numeric > 0, sex_with_drugs_30d_bin != "Yes")
+
+# checks: binary is NA only when the score is NA (counts should only be on the diagonal)
+table(score_na = is.na(sw_combined_raw$sex_with_drugs_30d_numeric),
+      bin_na   = is.na(sw_combined_raw$sex_with_drugs_30d_bin))
+
 unique(sw_combined_raw$used_syringe_last[sw_combined_raw$year == 2009])
 table(sw_combined_raw$year, sw_combined_raw$used_syringe_last, useNA = "ifany")
 
@@ -2593,6 +2661,16 @@ saveRDS(sw_combined_raw, "sw_combined_clean.rds")
 
 clients_2009_raw <- read_excel("2009_FSW clients_Data.xlsx")
 
+# find columns by question number (each must match exactly one column)
+find_col <- function(df, pattern) {
+  col <- grep(pattern, names(df), value = TRUE)
+  if (length(col) != 1) stop(pattern, " matched ", length(col), " columns: ", paste(col, collapse = " | "))
+  col
+}
+
+# how clients found FSWs: check the column names
+grep("^A9", names(clients_2009_raw), value = TRUE)
+
 # idu
 table(clients_2009_raw[["C3. Some people try to use drugs that are injected with a syringe. Have you used injectable drugs in the last 12 months?"]], useNA = "ifany")
 grep("inject|syringe|needle", names(clients_2009_raw), value = TRUE, ignore.case = TRUE)
@@ -2607,7 +2685,8 @@ rename_map_clients_2009 <- c(
   hiv_test_rslt = "I3. HIV test result:",
   aids_center = "E7. Are you registered at an AIDS center?",
   idu_12m = "C3. Some people try to use drugs that are injected with a syringe. Have you used injectable drugs in the last 12 months?",
-  drugs_12m = "C2. Some people try to use different drugs. Do you use drugs?"
+  drugs_12m = "C2. Some people try to use different drugs. Do you use drugs?",
+  find_fsw_primary_12m = find_col(clients_2009_raw, "^A9\\.2")
 )
 
 # map to vars
@@ -2728,14 +2807,10 @@ clients_2014_raw <- read_excel("2014_FSW clients_Data.xlsx")
 table(clients_2014_raw[[rename_map_clients_2014[["idu_12m"]]]], useNA = "ifany")
 grep("inject|syringe|needle", names(clients_2014_raw), value = TRUE, ignore.case = TRUE)
 
-# find columns by question number (each must match exactly one column)
-find_col <- function(df, pattern) {
-  col <- grep(pattern, names(df), value = TRUE)
-  if (length(col) != 1) stop(pattern, " matched ", length(col), " columns: ", paste(col, collapse = " | "))
-  col
-}
+# how clients found FSWs: check the column names
+grep("^A1[23]", names(clients_2014_raw), value = TRUE)
 
-# variables to rename
+# variables to rename (find_col is defined in the 2009 section)
 rename_map_clients_2014 <- c(
   age                        = find_col(clients_2014_raw, "^A1\\."),
   age_first_paid             = find_col(clients_2014_raw, "^B2\\."),
@@ -2747,6 +2822,7 @@ rename_map_clients_2014 <- c(
   idu_12m                    = find_col(clients_2014_raw, "^C3\\."),
   drugs_12m                  = find_col(clients_2014_raw, "^C2\\."),
   paid_fsw_inject_12m        = find_col(clients_2014_raw, "^C7\\..*Women for commercial sex.*injectable drugs"),
+  find_fsw_primary_12m       = find_col(clients_2014_raw, "^A13\\."),
   weight_city                = find_col(clients_2014_raw, "(?i)weight for cities"),
   weight_total               = find_col(clients_2014_raw, "(?i)weight for total")
 )
@@ -2886,6 +2962,42 @@ clients_combined_clean %>%
   summarise(n = n(), prev = mean(hiv_test_rslt_bin == "Positive"), .groups = "drop")
 
 table(clients_combined_clean$paid_sex_freq_12m)
+
+# primary way of finding FSWs in past 12 months (2009 A9.2, 2014 A13)
+# check answer categories first and adjust the patterns below if any are missed
+clients_combined_clean %>%
+  count(year, find_fsw_primary_12m) %>%
+  print(n = Inf)
+
+# street-based clients: found FSWs mainly on the street, highways/roads, stations or the port
+# (matches the street/outdoor definition used for FSW typology)
+clients_combined_clean <- clients_combined_clean %>%
+  mutate(
+    street_client_bin = factor(
+      case_when(
+        grepl("street|highway|road|station|bus stop|port", find_fsw_primary_12m, ignore.case = TRUE) ~ 1,
+        grepl("hotel|motel|sauna|bath|phone|internet|casino|club|bar|disco|escort|newspaper|magazine|ads|friend|intermediar|taxi|acquaintance|apartment|brothel|dormitor|other", find_fsw_primary_12m, ignore.case = TRUE) ~ 0,
+        TRUE ~ NA_real_  # don't know, refusal, no answer
+      ),
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    )
+  )
+
+# checks: raw answer -> street-based
+clients_combined_clean %>%
+  count(find_fsw_primary_12m, street_client_bin) %>%
+  print(n = Inf)
+
+# checks: raw answers not classified (should only be don't know / refusal / no answer)
+clients_combined_clean %>%
+  filter(!is.na(find_fsw_primary_12m), is.na(street_client_bin)) %>%
+  count(year, find_fsw_primary_12m) %>%
+  print(n = Inf)
+
+# proportion of street-based clients by year and injecting status
+table(clients_combined_clean$year, clients_combined_clean$street_client_bin, useNA = "ifany")
+table(clients_combined_clean$idu_12m_bin, clients_combined_clean$street_client_bin, useNA = "ifany")
 
 # save
 saveRDS(clients_combined_clean, "clients_combined_clean.rds")
